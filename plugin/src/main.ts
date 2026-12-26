@@ -245,10 +245,6 @@ export default class LocalGitPlugin extends Plugin {
     }
 
     private async syncGitignorePatterns(): Promise<void> {
-        if (!this.settings.additionalGitignorePatterns.trim()) {
-            return; // Nothing to sync
-        }
-
         const vaultPath = (this.app.vault.adapter as unknown as { basePath: string }).basePath;
         const gitignorePath = path.join(vaultPath, '.gitignore');
 
@@ -290,7 +286,7 @@ export default class LocalGitPlugin extends Plugin {
             if (hasSection) {
                 // Replace existing section
                 const regex = new RegExp(`${sectionMarker}[\\s\\S]*?${endMarker}`, 'g');
-                updatedContent = existingContent.replace(regex, newSection.trim());
+                updatedContent = existingContent.replace(regex, () => newSection.trim());
             } else {
                 // Append new section
                 const separator = existingContent.endsWith('\n') ? '' : '\n';
@@ -421,7 +417,15 @@ export default class LocalGitPlugin extends Plugin {
                 maxFiles: this.settings.maxFilesInCommitMessage,
             });
 
-            await this.gitEngine.stageAndCommit(message);
+            if (this.settings.hiddenFilesHandling === 'never') {
+                // Staging everything would also commit the hidden files that were filtered out
+                await this.gitEngine.stageAndCommitFiles(
+                    stats.map((f) => f.path),
+                    message
+                );
+            } else {
+                await this.gitEngine.stageAndCommit(message);
+            }
 
             if (triggeredBy === 'manual') {
                 new Notice(`Committed ${stats.length.toString()} file(s)`);

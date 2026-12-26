@@ -189,13 +189,23 @@ export class GitEngine {
         try {
             this.updateStatus({ state: 'committing' });
 
-            // Stage specific files
-            if (files.length > 0) {
-                await this.git.add(files);
+            // A deletion that is already staged matches nothing, and git add would reject it
+            const known = await this.git.raw([
+                '--literal-pathspecs',
+                'ls-files',
+                '-z',
+                '--cached',
+                '--others',
+                '--',
+                ...files,
+            ]);
+            const stageable = known.split('\0').filter((file) => file);
+            if (stageable.length > 0) {
+                await this.git.raw(['--literal-pathspecs', 'add', '-A', '--', ...stageable]);
             }
 
-            // Commit
-            await this.git.commit(message);
+            // Limit the commit to these files, leaving anything else staged alone
+            await this.git.raw(['--literal-pathspecs', 'commit', '-m', message, '--', ...files]);
 
             // Update status with commit info
             this.updateStatus({

@@ -69,3 +69,38 @@ describe('getDiffStats', () => {
         expect(paths.sort()).toEqual(['after.md', 'before.md', 'café.md']);
     });
 });
+
+describe('stageAndCommitFiles', () => {
+    const committed = (): string[] =>
+        git('show', '--name-only', '--no-renames', '--format=', '-z', 'HEAD')
+            .split('\0')
+            .filter((file) => file)
+            .sort();
+
+    it('commits only the given files and leaves other staged files staged', async () => {
+        write('note.md', 'one\n');
+        commitAll();
+        write('note.md', 'two\n');
+        write('new [1].md', 'one\n');
+        write('.hidden', 'secret\n');
+        git('add', '.hidden');
+
+        await engine.stageAndCommitFiles(['note.md', 'new [1].md'], 'chore: update');
+
+        expect(committed()).toEqual(['new [1].md', 'note.md']);
+        expect(git('diff', '--cached', '--name-only').trim()).toBe('.hidden');
+    });
+
+    it('commits deletions, whether or not they are already staged', async () => {
+        write('a.md', 'one\n');
+        write('b.md', 'two\n');
+        commitAll();
+        git('rm', '-q', 'a.md');
+        rmSync(path.join(dir, 'b.md'));
+
+        await engine.stageAndCommitFiles(['a.md', 'b.md'], 'chore: update');
+
+        expect(committed()).toEqual(['a.md', 'b.md']);
+        expect(git('status', '--porcelain').trim()).toBe('');
+    });
+});
