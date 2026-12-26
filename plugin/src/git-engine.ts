@@ -79,6 +79,15 @@ export class GitEngine {
         }
     }
 
+    private async hasCommits(): Promise<boolean> {
+        try {
+            const head = await this.git.raw(['rev-parse', '--verify', '--quiet', 'HEAD']);
+            return head.trim() !== '';
+        } catch {
+            return false;
+        }
+    }
+
     async getDiffStats(): Promise<FileDiffStat[]> {
         try {
             const stats: FileDiffStat[] = [];
@@ -87,8 +96,8 @@ export class GitEngine {
             const status: StatusResult = await this.git.status();
 
             // If no commits yet, treat all files as new
-            if (!status.tracking) {
-                for (const file of status.not_added) {
+            if (!(await this.hasCommits())) {
+                for (const file of new Set([...status.not_added, ...status.created])) {
                     stats.push({
                         path: file,
                         additions: 0,
@@ -99,14 +108,17 @@ export class GitEngine {
                 return stats;
             }
 
-            // Get diff stats using git diff --numstat HEAD
-            const diffOutput = await this.git.raw(['diff', '--numstat', 'HEAD']);
+            // -z leaves unusual paths unquoted; --no-renames reports real paths, not "old => new"
+            const diffOutput = await this.git.raw([
+                'diff',
+                '--numstat',
+                '--no-renames',
+                '-z',
+                'HEAD',
+            ]);
 
-            // Parse output: "additions\tdeletions\tpath"
-            const lines = diffOutput
-                .trim()
-                .split('\n')
-                .filter((line) => line);
+            // Parse output: "additions\tdeletions\tpath", NUL-terminated
+            const lines = diffOutput.split('\0').filter((line) => line);
 
             for (const line of lines) {
                 const [addStr, delStr, path] = line.split('\t');
@@ -171,6 +183,64 @@ export class GitEngine {
             this.handleError(error as Error);
             throw error;
         }
+    }
+
+    async stageAndCommitFiles(files: string[], message: string): Promise<void> {
+        try {
+            this.updateStatus({ state: 'committing' });
+
+            // A deletion that is already staged matches nothing, and git add would reject it
+            const known = await this.git.raw([
+                '--literal-pathspecs',
+                'ls-files',
+                '-z',
+                '--cached',
+                '--others',
+                '--',
+                ...files,
+            ]);
+            const stageable = known.split('\0').filter((file) => file);
+            if (stageable.length > 0) {
+                await this.git.raw(['--literal-pathspecs', 'add', '-A', '--', ...stageable]);
+            }
+
+            // Limit the commit to these files, leaving anything else staged alone
+            await this.git.raw(['--literal-pathspecs', 'commit', '-m', message, '--', ...files]);
+
+            // Update status with commit info
+            this.updateStatus({
+                state: 'idle',
+                lastCommitTime: Date.now(),
+                lastCommitMessage: message,
+            });
+        } catch (error) {
+            this.updateStatus({ state: 'error' });
+            this.handleError(error as Error);
+            throw error;
+        }
+    }
+
+    async isFileIgnored(filePath: string): Promise<boolean> {
+        try {
+            const result = await this.git.raw(['check-ignore', filePath]);
+            return result.trim() !== '';
+        } catch {
+            // If git check-ignore exits with non-zero, file is not ignored
+            return false;
+        }
+    }
+
+    async filterIgnoredFiles(files: FileDiffStat[]): Promise<FileDiffStat[]> {
+        const filtered: FileDiffStat[] = [];
+
+        for (const file of files) {
+            const isIgnored = await this.isFileIgnored(file.path);
+            if (!isIgnored) {
+                filtered.push(file);
+            }
+        }
+
+        return filtered;
     }
 
     async getLastCommitInfo(): Promise<CommitInfo | null> {
